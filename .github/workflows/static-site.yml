@@ -1,0 +1,88 @@
+name: Deploy static site to homelab
+
+on:
+  workflow_call:
+    inputs:
+      site-name:
+        description: "Subdir under /opt/homelab/sites/ to deploy into. Defaults to repo name."
+        required: false
+        type: string
+        default: ${{ github.event.repository.name }}
+      build:
+        description: "Run install + build before deploy. Auto-detects pnpm vs npm from lockfile."
+        required: false
+        type: boolean
+        default: false
+      dist-dir:
+        description: "Directory to rsync to the server (relative to repo root)."
+        required: false
+        type: string
+        default: dist
+      node-version:
+        description: "Node version when build=true."
+        required: false
+        type: string
+        default: "20"
+    secrets:
+      SSH_KEY:
+        required: true
+      KNOWN_HOSTS:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect package manager
+        if: inputs.build
+        id: pm
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            echo "manager=pnpm" >> $GITHUB_OUTPUT
+          elif [ -f package-lock.json ]; then
+            echo "manager=npm" >> $GITHUB_OUTPUT
+          elif [ -f yarn.lock ]; then
+            echo "manager=yarn" >> $GITHUB_OUTPUT
+          else
+            echo "manager=npm" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Setup pnpm
+        if: inputs.build && steps.pm.outputs.manager == 'pnpm'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node
+        if: inputs.build
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ steps.pm.outputs.manager }}
+
+      - name: Install + build
+        if: inputs.build
+        run: |
+          case "${{ steps.pm.outputs.manager }}" in
+            pnpm) pnpm install --frozen-lockfile && pnpm run build ;;
+            npm)  npm ci && npm run build ;;
+            yarn) yarn install --frozen-lockfile && yarn build ;;
+          esac
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+
+      - name: Rsync to homelab
+        run: |
+          rsync -av --delete \
+            --exclude=.git --exclude=.github --exclude=.gitignore \
+            --exclude=node_modules --exclude=README.md \
+            -e "ssh -i ~/.ssh/deploy_key -o UserKnownHostsFile=~/.ssh/known_hosts" \
+            "${{ inputs.dist-dir }}/" \
+            "root@5.78.105.29:/opt/homelab/sites/${{ inputs.site-name }}/"
