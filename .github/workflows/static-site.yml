@@ -67,7 +67,7 @@ jobs:
         run: |
           case "${{ steps.pm.outputs.manager }}" in
             pnpm) pnpm install --frozen-lockfile && pnpm run build ;;
-            npm)  npm ci && npm run build ;;
+            npm)  npm install --no-audit --no-fund && npm run build ;;
             yarn) yarn install --frozen-lockfile && yarn build ;;
           esac
 
